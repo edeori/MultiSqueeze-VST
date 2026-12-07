@@ -13,13 +13,34 @@ namespace
     constexpr float releaseSmoothing = 0.76f;
 }
 
+#if JUCE_MAC
+#include <CoreGraphics/CoreGraphics.h>
+#endif
+
+namespace
+{
+    bool auditionModifierDown()
+    {
+       #if JUCE_MAC
+        return (CGEventSourceFlagsState (kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskCommand) != 0;
+       #else
+        return juce::ComponentPeer::getCurrentModifiersRealtime().isCommandDown();
+       #endif
+    }
+}
+
 SpectrumAnalyzer::SpectrumAnalyzer (MultiSqueezeAudioProcessor& owner) : processor (owner)
 {
     setMouseCursor (juce::MouseCursor::CrosshairCursor);
     startTimerHz (30);
 }
 
-SpectrumAnalyzer::~SpectrumAnalyzer() { stopTimer(); }
+SpectrumAnalyzer::~SpectrumAnalyzer()
+{
+    stopTimer();
+    if (draggedThreshold != nullptr) draggedThreshold->endChangeGesture();
+    processor.setAuditionBand (-1);
+}
 
 juce::Rectangle<float> SpectrumAnalyzer::graphBounds() const
 {
@@ -80,14 +101,50 @@ float SpectrumAnalyzer::yToGain (float y) const
 
 int SpectrumAnalyzer::bandAt (float x) const
 {
+    if (processor.usesFreeBands())
+    {
+        const auto mask = processor.activeBandMask();
+        const auto hz = xToFrequency (x);
+        const auto contains = [&] (int band)
+        {
+            return (mask & (1u << band)) != 0 && hz >= processor.getBandLowFrequency (band)
+                   && hz <= processor.getBandHighFrequency (band);
+        };
+        if (contains (processor.getSelectedBand())) return processor.getSelectedBand();
+        for (int i = 0; i < MultiSqueezeConstants::maxBands; ++i)
+            if (contains (i)) return i;
+        return -1;
+    }
     for (int band = 0; band < processor.getNumBands() - 1; ++band)
         if (x < frequencyToX (processor.getBandHighFrequency (band)))
             return band;
     return processor.getNumBands() - 1;
 }
 
+int SpectrumAnalyzer::bandAtPoint (juce::Point<float> pos) const
+{
+    if (processor.usesFreeBands() && graphBounds().contains (pos))
+    {
+        const auto mask = processor.activeBandMask();
+        float nearest = 10.0f;
+        int hit = -1;
+        for (int band = 0; band < MultiSqueezeConstants::maxBands; ++band)
+        {
+            if ((mask & (1u << band)) == 0) continue;
+            const auto x = (frequencyToX (processor.getBandLowFrequency (band))
+                          + frequencyToX (processor.getBandHighFrequency (band))) * 0.5f;
+            const auto y = gainToY (processor.apvts.getRawParameterValue (ParamIDs::gain (band))->load());
+            const auto distance = pos.getDistanceFrom ({ x, y });
+            if (distance < nearest) { nearest = distance; hit = band; }
+        }
+        if (hit >= 0) return hit;
+    }
+    return bandAt (pos.x);
+}
+
 int SpectrumAnalyzer::splitNear (float x) const
 {
+    if (processor.usesFreeBands()) return -1;
     int nearest = -1;
     auto distance = 9.0f;
     for (int band = 0; band < processor.getNumBands() - 1; ++band)
@@ -104,33 +161,91 @@ juce::String SpectrumAnalyzer::formatFrequency (float frequency)
                                 : juce::String (juce::roundToInt (frequency)) + " Hz";
 }
 
+juce::Rectangle<float> SpectrumAnalyzer::thresholdLabelBounds (int band) const
+{
+    const auto left = frequencyToX (processor.getBandLowFrequency (band));
+    const auto right = frequencyToX (processor.getBandHighFrequency (band));
+    const auto db = processor.apvts.getRawParameterValue (ParamIDs::threshold (band))->load();
+    return juce::Rectangle<float> (76, 16).withCentre ({ (left + right) * 0.5f, spectrumDbToY (db) - 12 })
+                                          .constrainedWithin (graphBounds().reduced (2));
+}
+
 void SpectrumAnalyzer::mouseDown (const juce::MouseEvent& event)
 {
+    const int selected = processor.getSelectedBand();
+    if (processor.activeBandMask() != 0 && thresholdLabelBounds (selected).contains (event.position))
+    {
+        draggedThreshold = processor.apvts.getParameter (ParamIDs::threshold (selected));
+        thresholdAtMouseDown = draggedThreshold->convertFrom0to1 (draggedThreshold->getValue());
+        draggedThreshold->beginChangeGesture();
+        return;
+    }
     draggedSplit = splitNear (event.position.x);
     draggedGainBand = -1;
     gestureStarted = false;
-    if (draggedSplit >= 0)
-        return;
+    dragLowEdge = false;
+    movingRegion = false;
+    if (processor.usesFreeBands())
+    {
+        const auto mask = processor.activeBandMask();
+        float nearest = 7.0f;
+        for (int i = 0; i < MultiSqueezeConstants::maxBands; ++i)
+        {
+            if ((mask & (1u << i)) == 0) continue;
+            for (bool low : { false, true })
+            {
+                const auto edge = low ? processor.getBandLowFrequency (i) : processor.getBandHighFrequency (i);
+                const auto distance = std::abs (frequencyToX (edge) - event.position.x);
+                if (distance < nearest) { nearest = distance; draggedSplit = i; dragLowEdge = low; }
+            }
+        }
+    }
+    if (draggedSplit >= 0) { processor.setSelectedBand (draggedSplit); return; }
 
-    const auto band = bandAt (event.position.x);
+    const auto band = bandAtPoint (event.position);
+    if (band < 0) return;
     processor.setSelectedBand (band);
     if (std::abs (gainToY (processor.apvts.getRawParameterValue (ParamIDs::gain (band))->load())
                   - event.position.y) < 9.0f)
+    {
         draggedGainBand = band;
+        dragStartLow = processor.getBandLowFrequency (band);
+        dragStartHigh = processor.getBandHighFrequency (band);
+    }
     repaint();
 }
 
 void SpectrumAnalyzer::mouseDrag (const juce::MouseEvent& event)
 {
+    if (draggedThreshold != nullptr)
+    {
+        const auto db = thresholdAtMouseDown - (float) event.getDistanceFromDragStartY()
+                                               * (graphMaxDb - graphMinDb) / graphBounds().getHeight();
+        draggedThreshold->setValueNotifyingHost (draggedThreshold->convertTo0to1 (db));
+        repaint();
+        return;
+    }
     if (draggedSplit >= 0)
     {
-        processor.setBandUpperFrequency (draggedSplit, xToFrequency (event.position.x));
+        if (dragLowEdge) processor.setBandLowerFrequency (draggedSplit, xToFrequency (event.position.x));
+        else processor.setBandUpperFrequency (draggedSplit, xToFrequency (event.position.x));
         repaint();
         return;
     }
 
     if (draggedGainBand >= 0)
     {
+        if (processor.usesFreeBands() && (movingRegion || std::abs (event.getDistanceFromDragStartX()) > 2))
+        {
+            const auto ratio = juce::jlimit (MultiSqueezeConstants::minFrequencyHz / dragStartLow,
+                                             MultiSqueezeConstants::maxFrequencyHz / dragStartHigh,
+                                             xToFrequency (event.position.x) / xToFrequency (event.getMouseDownX()));
+            auto* low = processor.apvts.getParameter (ParamIDs::freeLow (draggedGainBand));
+            auto* high = processor.apvts.getParameter (ParamIDs::freeHigh (draggedGainBand));
+            if (! movingRegion) { low->beginChangeGesture(); high->beginChangeGesture(); movingRegion = true; }
+            high->setValueNotifyingHost (high->convertTo0to1 (dragStartHigh * ratio));
+            low->setValueNotifyingHost (low->convertTo0to1 (dragStartLow * ratio));
+        }
         if (auto* parameter = processor.apvts.getParameter (ParamIDs::gain (draggedGainBand)))
         {
             if (! gestureStarted) { parameter->beginChangeGesture(); gestureStarted = true; }
@@ -143,15 +258,28 @@ void SpectrumAnalyzer::mouseDrag (const juce::MouseEvent& event)
 
 void SpectrumAnalyzer::mouseUp (const juce::MouseEvent&)
 {
+    if (draggedThreshold != nullptr)
+    {
+        draggedThreshold->endChangeGesture();
+        draggedThreshold = nullptr;
+    }
     if (draggedGainBand >= 0 && gestureStarted)
         if (auto* parameter = processor.apvts.getParameter (ParamIDs::gain (draggedGainBand)))
             parameter->endChangeGesture();
+    if (movingRegion)
+    {
+        processor.apvts.getParameter (ParamIDs::freeLow (draggedGainBand))->endChangeGesture();
+        processor.apvts.getParameter (ParamIDs::freeHigh (draggedGainBand))->endChangeGesture();
+        movingRegion = false;
+    }
     draggedSplit = draggedGainBand = -1;
     gestureStarted = false;
 }
 
 void SpectrumAnalyzer::mouseDoubleClick (const juce::MouseEvent& event)
 {
+    if (event.mods.isCommandDown() || (processor.activeBandMask() != 0
+        && thresholdLabelBounds (processor.getSelectedBand()).contains (event.position))) return;
     if (const auto split = splitNear (event.position.x); split >= 0)
     {
         processor.setSelectedBand (split);
@@ -160,13 +288,49 @@ void SpectrumAnalyzer::mouseDoubleClick (const juce::MouseEvent& event)
     else if (graphBounds().contains (event.position))
     {
         processor.addBand (xToFrequency (event.position.x));
-        processor.setSelectedBand (bandAt (event.position.x));
+        if (! processor.usesFreeBands()) processor.setSelectedBand (bandAt (event.position.x));
     }
     repaint();
 }
 
+void SpectrumAnalyzer::showAudition (int slot)
+{
+    if (slot == auditionSlot) return;
+    auditionSlot = slot;
+    processor.setAuditionBand (slot);
+    repaint();
+}
+
+int SpectrumAnalyzer::auditionTarget (juce::Point<float> pos) const
+{
+    return graphBounds().contains (pos) || overviewBounds().contains (pos) ? bandAtPoint (pos) : -1;
+}
+
+void SpectrumAnalyzer::mouseMove (const juce::MouseEvent& event)
+{
+    showAudition (event.mods.isCommandDown() ? auditionTarget (event.position) : -1);
+}
+
+void SpectrumAnalyzer::mouseExit (const juce::MouseEvent&)
+{
+    showAudition (-1);
+}
+
+void SpectrumAnalyzer::updateAudition()
+{
+    int slot = -1;
+    if (isShowing() && juce::Process::isForegroundProcess() && isMouseOver())
+    {
+        const auto pos = getMouseXYRelative().toFloat();
+        if (auditionModifierDown() && ! juce::ComponentPeer::getCurrentModifiersRealtime().isAnyMouseButtonDown())
+            slot = auditionTarget (pos);
+    }
+    showAudition (slot);
+}
+
 void SpectrumAnalyzer::timerCallback()
 {
+    updateAudition();
     bool changed = false;
     if (processor.getInputSpectrumFifo().pullLatestBlock (inputSamples))
     {
@@ -256,7 +420,7 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
 {
     const auto bounds = graphBounds();
     const auto overview = overviewBounds();
-    g.setColour (juce::Colour (0xff070b0f).withAlpha (0.94f));
+    g.setColour (juce::Colour (0xff12131b).withAlpha (0.94f));
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 7.0f);
 
     g.setColour (juce::Colour (0xff0a0e12));
@@ -264,27 +428,28 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff34414b));
     g.drawRoundedRectangle (overview.reduced (0.5f), 4.0f, 1.0f);
 
+    const auto mask = processor.activeBandMask();
     const auto selected = processor.getSelectedBand();
-    static constexpr std::array<juce::uint32, 6> bandColours {
-        0xff36d7ff, 0xff43d6c5, 0xffc8b75d, 0xff8e829f, 0xff6888a4, 0xff78a888
-    };
-
-    for (int band = 0; band < processor.getNumBands(); ++band)
+    for (int band = 0; band < MultiSqueezeConstants::maxBands; ++band)
     {
+        if ((mask & (1u << band)) == 0) continue;
         const auto left = frequencyToX (processor.getBandLowFrequency (band));
         const auto right = frequencyToX (processor.getBandHighFrequency (band));
-        const auto colour = juce::Colour (bandColours[(size_t) band % bandColours.size()]);
-        g.setColour (colour.withAlpha (band == selected ? 0.10f : 0.035f));
+        const auto colour = MultiSqueezeLookAndFeel::bandColour (band);
+        const bool listening = band == auditionSlot;
+        const float strength = listening ? 0.49f : band == selected ? 0.34f : 0.20f;
+        juce::ColourGradient tint (colour.withAlpha (strength), left, bounds.getBottom(),
+                                   colour.withAlpha (strength * 0.14f), left, bounds.getY(), false);
+        g.setGradientFill (tint);
         g.fillRect (bounds.withX (left).withRight (right));
 
         auto railBand = overview.withX (left).withRight (right);
-        g.setColour (band == selected ? MultiSqueezeLookAndFeel::accent.withAlpha (0.17f)
-                                     : juce::Colour (0xff141a20).withAlpha (0.82f));
-        g.fillRect (railBand.reduced (1.0f, 1.0f));
-        g.setColour (band == selected ? MultiSqueezeLookAndFeel::accent
-                                     : MultiSqueezeLookAndFeel::textPrimary);
-        g.setFont (MultiSqueezeFonts::numeric (11.0f));
-        g.drawText (juce::String (band + 1).paddedLeft ('0', 2), railBand,
+        g.setColour (colour.withAlpha (strength));
+        g.fillRoundedRectangle (railBand.reduced (1.0f), 4.0f);
+        g.setColour (colour);
+        g.fillRect (railBand.withHeight (listening ? 4.0f : 2.0f));
+        g.setFont (MultiSqueezeFonts::numeric (13.0f));
+        g.drawText ((listening && railBand.getWidth() > 70.0f ? "SOLO  " : "") + juce::String (band + 1), railBand,
                     juce::Justification::centred);
     }
 
@@ -298,7 +463,7 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
         g.setColour (juce::Colour (0xff303640).withAlpha (0.65f));
         g.drawVerticalLine (juce::roundToInt (x), bounds.getY(), bounds.getBottom());
         g.setColour (MultiSqueezeLookAndFeel::textDim);
-        g.setFont (MultiSqueezeFonts::numeric (10.0f));
+        g.setFont (MultiSqueezeFonts::numeric (12.0f));
         g.drawText (formatFrequency (frequency), juce::Rectangle<float> (x - 28.0f, bounds.getBottom() + 3.0f, 56.0f, 15.0f),
                     juce::Justification::centred);
     }
@@ -309,7 +474,7 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
         g.setColour (juce::Colour (0xff2a3038).withAlpha (0.55f));
         g.drawHorizontalLine (juce::roundToInt (y), bounds.getX(), bounds.getRight());
         g.setColour (MultiSqueezeLookAndFeel::textDim);
-        g.setFont (MultiSqueezeFonts::numeric (10.0f));
+        g.setFont (MultiSqueezeFonts::numeric (12.0f));
         const auto label = db > 0 ? "+" + juce::String (db) : juce::String (db);
         g.drawText (label, juce::Rectangle<float> (0.0f, y - 7.0f, bounds.getX() - 5.0f, 14.0f),
                     juce::Justification::centredRight);
@@ -342,24 +507,45 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
                                                  (float) getWidth() - bounds.getRight() - 5.0f, 14.0f),
                 juce::Justification::centredLeft);
 
+    if (! outputPath.isEmpty())
+    {
+        auto fill = outputPath;
+        fill.lineTo (bounds.getRight(), bounds.getBottom());
+        fill.lineTo (bounds.getX(), bounds.getBottom());
+        fill.closeSubPath();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x584fdac8), 0, bounds.getY(),
+                                                 juce::Colour (0x105cd6ca), 0, bounds.getBottom(), false));
+        g.fillPath (fill);
+    }
     g.setColour (juce::Colour (0xff77838f).withAlpha (0.75f));
     g.strokePath (inputPath, juce::PathStrokeType (1.0f));
-    g.setColour (MultiSqueezeLookAndFeel::accent);
+    g.setColour (juce::Colour (0xff77e4d3));
     g.strokePath (outputPath, juce::PathStrokeType (1.6f));
 
-    for (int band = 0; band < processor.getNumBands(); ++band)
+    for (int band = 0; band < MultiSqueezeConstants::maxBands; ++band)
     {
+        if ((mask & (1u << band)) == 0) continue;
         const auto left = frequencyToX (processor.getBandLowFrequency (band));
         const auto right = frequencyToX (processor.getBandHighFrequency (band));
         const auto gain = processor.apvts.getRawParameterValue (ParamIDs::gain (band))->load();
         const auto y = gainToY (gain);
-        g.setColour ((band == selected ? juce::Colour (0xffdff47a) : juce::Colour (0xff667078)).withAlpha (0.85f));
-        g.drawHorizontalLine (juce::roundToInt (y), left + 4.0f, right - 4.0f);
-        if (band == selected)
-            g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ (left + right) * 0.5f, y }));
+        const auto colour = MultiSqueezeLookAndFeel::bandColour (band);
+        const auto appliedY = gainToY (processor.getAppliedGainDb (band));
+        g.setColour (colour.withAlpha (0.32f));
+        g.fillRect (left, juce::jmin (y, appliedY), right - left, std::abs (y - appliedY));
+        g.setColour (colour);
+        g.drawLine (left, y, right, y, band == selected ? 2.0f : 1.0f);
+        const auto handle = juce::Rectangle<float> (11, 11).withCentre ({ (left + right) * 0.5f, y });
+        g.setColour (juce::Colour (0xff171822));
+        g.fillEllipse (handle);
+        g.setColour (colour);
+        g.drawEllipse (handle, 2.0f);
+        if (band == selected) g.fillEllipse (handle.reduced (3.0f));
+        if (band == auditionSlot) g.drawEllipse (handle.expanded (4.0f), 2.0f);
 
     }
 
+    if (mask == 0) return;
     const auto threshold = processor.apvts.getRawParameterValue (ParamIDs::threshold (selected))->load();
     const auto thresholdY = spectrumDbToY (threshold);
     const auto thresholdLeft = frequencyToX (processor.getBandLowFrequency (selected));
@@ -382,22 +568,23 @@ void SpectrumAnalyzer::paint (juce::Graphics& g)
     }());
 
     const auto thresholdText = "THR  " + juce::String (threshold, 1) + " dB";
-    const auto textWidth = 76.0f;
-    auto thresholdLabel = juce::Rectangle<float> (textWidth, 16.0f)
-                              .withCentre ({ thresholdCentre, thresholdY - 12.0f })
-                              .constrainedWithin (bounds.reduced (2.0f));
+    const auto thresholdLabel = thresholdLabelBounds (selected);
     g.setColour (juce::Colour (0xff07090b).withAlpha (0.88f));
     g.fillRoundedRectangle (thresholdLabel, 3.0f);
     g.setColour (thresholdColour.withAlpha (0.8f));
     g.drawRoundedRectangle (thresholdLabel, 3.0f, 0.8f);
     g.setColour (thresholdColour);
-    g.setFont (MultiSqueezeFonts::numeric (10.0f));
+    g.setFont (MultiSqueezeFonts::numeric (12.0f));
     g.drawText (thresholdText, thresholdLabel, juce::Justification::centred);
 
-    for (int band = 0; band < processor.getNumBands() - 1; ++band)
+    for (int band = 0; band < MultiSqueezeConstants::maxBands; ++band)
     {
+        if ((mask & (1u << band)) == 0) continue;
+        g.setColour (MultiSqueezeLookAndFeel::bandColour (band).withAlpha (0.72f));
+        if (processor.usesFreeBands())
+            g.drawVerticalLine (juce::roundToInt (frequencyToX (processor.getBandLowFrequency (band))), bounds.getY(), bounds.getBottom());
+        else if (band + 1 == processor.getNumBands()) break;
         const auto x = frequencyToX (processor.getBandHighFrequency (band));
-        g.setColour (MultiSqueezeLookAndFeel::accent.withAlpha (0.85f));
         g.drawVerticalLine (juce::roundToInt (x), bounds.getY(), bounds.getBottom());
         g.fillEllipse ({ x - 4.0f, bounds.getCentreY() - 4.0f, 8.0f, 8.0f });
     }

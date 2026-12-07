@@ -21,6 +21,12 @@ namespace MultiSqueezeConstants
 
 namespace ParamIDs
 {
+    inline constexpr auto freeBands = "freeBands";
+    inline juce::String freeActive (int i) { return "freeActive" + juce::String (i); }
+    inline juce::String freeLow (int i) { return "freeLow" + juce::String (i); }
+    inline juce::String freeHigh (int i) { return "freeHigh" + juce::String (i); }
+    inline juce::String dynamicsMode (int i) { return "dynamicsMode" + juce::String (i); }
+    inline juce::String range (int i) { return "range" + juce::String (i); }
     inline constexpr auto bypass = "bypass";
     inline constexpr auto output = "output";
     inline constexpr auto lookahead = "lookahead";
@@ -30,6 +36,9 @@ namespace ParamIDs
     inline juce::String threshold (int i) { return "threshold" + juce::String (i); }
     inline juce::String ratio (int i) { return "ratio" + juce::String (i); }
     inline juce::String knee (int i) { return "knee" + juce::String (i); }
+    inline juce::String mbTiming (int i) { return "mbTiming" + juce::String (i); }
+    inline juce::String attackPercent (int i) { return "attackPercent" + juce::String (i); }
+    inline juce::String releasePercent (int i) { return "releasePercent" + juce::String (i); }
     inline juce::String attack (int i) { return "attack" + juce::String (i); }
     inline juce::String release (int i) { return "release" + juce::String (i); }
     inline juce::String gain (int i) { return "gain" + juce::String (i); }

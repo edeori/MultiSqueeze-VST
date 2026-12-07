@@ -18,6 +18,5 @@ public:
     static constexpr const char* smallButtonProperty = "smallButton";
     static const juce::Colour background, panel, accent, textPrimary, textDim;
 
-private:
-    juce::Image knobImage;
+    static juce::Colour bandColour (int band);
 };

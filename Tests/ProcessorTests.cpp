@@ -1,11 +1,93 @@
 #include "../Source/PluginProcessor.h"
+#include "../Source/SpectrumAnalyzer.h"
 #include <iostream>
 #include <cmath>
-int main()
+int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     int failures = 0;
     auto check = [&] (bool ok, const char* name) { if (!ok) { ++failures; std::cerr << name << '\n'; } };
+    {
+        MultiSqueezeAudioProcessor processor;
+        processor.prepareToPlay (48000, 256);
+        processor.apvts.getParameter (ParamIDs::solo (1))->setValueNotifyingHost (1);
+        auto outputDC = [&]
+        {
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            for (int n = 0; n < 100; ++n)
+            {
+                for (int c = 0; c < 2; ++c)
+                    juce::FloatVectorOperations::fill (audio.getWritePointer (c), 0.01f, 256);
+                processor.processBlock (audio, midi);
+            }
+            return std::abs (audio.getSample (0, 255));
+        };
+        {
+            SpectrumAnalyzer graph (processor);
+            graph.setSize (480, 240);
+            juce::Component& target = graph;
+            const juce::Point<float> pos { 38.0f, 90.0f };
+            const juce::MouseEvent hover (juce::Desktop::getInstance().getMainMouseSource(), pos,
+                juce::ModifierKeys::commandModifier, 0, 0, 0, 0, 0, &graph, &graph,
+                juce::Time::getCurrentTime(), pos, {}, 0, false);
+            target.mouseEnter (hover);
+            check (outputDC() > 0.008f, "hover isolates the low band over the latched solo");
+            target.mouseExit (hover);
+            check (outputDC() < 0.0001f && processor.apvts.getRawParameterValue (ParamIDs::solo (1))->load() > 0.5f,
+                   "hover release restores latched multiband solo");
+            const int selected = processor.getSelectedBand();
+            auto* threshold = processor.apvts.getRawParameterValue (ParamIDs::threshold (selected));
+            const auto initial = threshold->load();
+            const auto centre = std::sqrt (processor.getBandLowFrequency (selected) * processor.getBandHighFrequency (selected));
+            const juce::Point<float> label { 28.0f + 414.0f * std::log (centre / 20) / std::log (1000.0f),
+                                             48.0f + (12 - initial) * 170.0f / 84.0f - 12.0f };
+            const juce::MouseEvent down (hover.source, label, juce::ModifierKeys::leftButtonModifier,
+                0, 0, 0, 0, 0, &graph, &graph, juce::Time::getCurrentTime(), label, {}, 1, false);
+            graph.mouseDown (down);
+            graph.mouseDrag (down.withNewPosition (label.translated (0, 17)));
+            graph.mouseUp (down);
+            check (std::abs (threshold->load() - (initial - 8.4f)) < 0.1f, "dragging THR follows the level scale");
+        }
+        if (argc > 1)
+        {
+            std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+            processor.apvts.getParameter (ParamIDs::solo (1))->setValueNotifyingHost (0);
+            for (const int width : { 900, 1600, 1180 })
+            {
+                editor->setSize (width, juce::roundToInt (width * 720.0 / 1180.0));
+                for (auto* child : editor->getChildren())
+                    if (child->isVisible())
+                        check (! child->getBounds().isEmpty() && editor->getLocalBounds().contains (child->getBounds()),
+                               "visible editor controls fit at supported sizes");
+            }
+            juce::Thread::sleep (60);
+            juce::Timer::callPendingTimersSynchronously();
+            std::array<float, SpectrumFifo::fftSize> pending {};
+            processor.getInputSpectrumFifo().pullLatestBlock (pending);
+            processor.getOutputSpectrumFifo().pullLatestBlock (pending);
+            juce::AudioBuffer<float> signal (2, 256);
+            juce::MidiBuffer midi;
+            for (int block = 0; block < 160; ++block)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const auto phase = juce::MathConstants<double>::twoPi * (block * 256 + i) / 48000.0;
+                    const float value = (float) (0.50 * std::sin (phase * 55) + 0.18 * std::sin (phase * 250)
+                                                + 0.12 * std::sin (phase * 1200) + 0.06 * std::sin (phase * 6500));
+                    for (int ch = 0; ch < 2; ++ch) signal.setSample (ch, i, value);
+                }
+                processor.processBlock (signal, midi);
+            }
+            juce::Thread::sleep (60);
+            juce::Timer::callPendingTimersSynchronously();
+            juce::FileOutputStream stream { juce::File (argv[1]) };
+            stream.setPosition (0);
+            stream.truncate();
+            check (juce::PNGImageFormat().writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds()), stream),
+                   "render multiband editor");
+        }
+    }
     for (bool hostBypass : { false, true })
     {
         MultiSqueezeAudioProcessor processor;
@@ -30,6 +112,43 @@ int main()
         MultiSqueezeAudioProcessor restored;
         restored.setStateInformation(state.getData(), (int)state.getSize());
         check(restored.apvts.getRawParameterValue(ParamIDs::lookahead)->load() == 1, "state recall");
+    }
+    {
+        MultiSqueezeAudioProcessor processor;
+        auto set = [&] (const juce::String& id, float value)
+        {
+            auto* p = processor.apvts.getParameter (id);
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+        };
+        set (ParamIDs::splitActive (0), 0);
+        set (ParamIDs::splitActive (1), 0);
+        set (ParamIDs::threshold (0), -24);
+        set (ParamIDs::ratio (0), 4);
+        set (ParamIDs::attack (0), 1);
+        processor.prepareToPlay (48000, 256);
+        juce::AudioBuffer<float> block (2, 256);
+        juce::MidiBuffer midi;
+        const auto input = juce::Decibels::decibelsToGain (-12.0f);
+        for (int automatic : { 0, 1 })
+            for (float trim : { -6.0f, 6.0f })
+            {
+                set (ParamIDs::autoGain (0), (float) automatic);
+                set (ParamIDs::gain (0), trim);
+                for (int n = 0; n < 100; ++n)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                        juce::FloatVectorOperations::fill (block.getWritePointer (ch), input, 256);
+                    processor.processBlock (block, midi);
+                }
+                const auto measured = juce::Decibels::gainToDecibels (block.getSample (0, 255) / input);
+                check (std::abs (measured - (trim - 9.0f + automatic * 4.5f)) < 0.02f,
+                       "manual gain, threshold/ratio and automatic makeup at the audio output");
+                check (std::abs (measured - processor.getAppliedGainDb (0)) < 0.001f,
+                       "applied band gain meter agrees with the audio output");
+            }
+        processor.processBlockBypassed (block, midi);
+        check (processor.getAppliedGainDb (0) == 0 && processor.getGainReductionDb (0) == 0,
+               "bypass clears the applied gain and reduction meters");
     }
     {
         MultiSqueezeAudioProcessor routed;
@@ -125,6 +244,108 @@ int main()
             check (recalled.getDawSendMap()[0] == 3 && recalled.getDawSendMap()[1] == 1,
                    "recalled sends re-use reserved indices");
         }
+    }
+    {
+        MultiSqueezeAudioProcessor free;
+        auto set = [&] (const juce::String& id, float value)
+        {
+            auto* p = free.apvts.getParameter (id);
+            p->setValueNotifyingHost (p->convertTo0to1 (value));
+        };
+        set (ParamIDs::freeBands, 1);
+        set (ParamIDs::autoGain (0), 0);
+        set (ParamIDs::dynamicsMode (0), 1);
+        set (ParamIDs::range (0), 0);
+        set (ParamIDs::threshold (0), -24);
+        set (ParamIDs::attack (0), 1);
+        set (ParamIDs::release (0), 20);
+        set (ParamIDs::knee (0), 0);
+        free.prepareToPlay (48000, 256);
+        auto measure = [&] (float hz, float level)
+        {
+            juce::AudioBuffer<float> audio (2, 256);
+            juce::MidiBuffer midi;
+            double in = 0, out = 0;
+            for (int n = 0; n < 375; ++n)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const auto x = (float) (juce::Decibels::decibelsToGain (level) * std::sin (
+                        juce::MathConstants<double>::twoPi * hz * (n * 256 + i) / 48000.0));
+                    audio.setSample (0, i, x);
+                    audio.setSample (1, i, -x);
+                    if (n >= 300) in += x * x;
+                }
+                free.processBlock (audio, midi);
+                if (n >= 300)
+                    for (int i = 0; i < 256; ++i) out += std::pow (audio.getSample (0, i), 2);
+            }
+            return 10 * std::log10 (out / in);
+        };
+        // At neutral gain, check sample identity (phase and amplitude) on transients.
+        juce::AudioBuffer<float> impulse (2, 256);
+        juce::MidiBuffer midi;
+        impulse.clear(); impulse.setSample (0, 7, 0.75f); impulse.setSample (1, 83, -0.5f);
+        free.processBlock (impulse, midi);
+        for (int i = 0; i < 256; ++i)
+            check (impulse.getSample (0, i) == (i == 7 ? 0.75f : 0.0f)
+                   && impulse.getSample (1, i) == (i == 83 ? -0.5f : 0.0f), "free-band neutral impulse");
+        for (float trim : { -6.0f, 6.0f })
+        {
+            set (ParamIDs::gain (0), trim);
+            check (std::abs (measure (500, -30) - trim) < 0.03, "free band centre gain");
+            for (float edge : { 250.0f, 1000.0f })
+                check (std::abs (measure (edge, -30) - trim * 0.5f) < 0.03, "free band half-gain edge");
+            check (std::abs (measure (4000, -30)) < 0.05, "distant frequency preserved");
+        }
+        set (ParamIDs::gain (0), 0);
+        for (int mode : { 1, 2 })
+            for (float range : { -6.0f, 6.0f })
+            {
+                set (ParamIDs::dynamicsMode (0), (float) mode);
+                set (ParamIDs::range (0), range);
+                const bool below = (mode == 2) != (range > 0);
+                check (std::abs (measure (500, below ? -48 : -6) - range) < 0.05,
+                       "four signed-range modes reach the limit on the correct side");
+                check (std::abs (measure (500, below ? -6 : -48)) < 0.05,
+                       "four signed-range modes leave opposite side at unity");
+            }
+        // A DC external detector with fixed amplitude removes all ambiguity
+        // about peak vs RMS when testing the unsaturated ratio and knee.
+        juce::AudioBuffer<float> detector (1, 256), signal (1, 256);
+        CompressorBand compressor;
+        CompressorBand::Settings settings;
+        settings.thresholdDb = -24; settings.attackMs = 1; settings.releaseMs = 10;
+        settings.ratio = 4; settings.kneeDb = 0;
+        for (auto mode : { CompressorBand::Mode::Compress, CompressorBand::Mode::Expand })
+            for (float range : { -15.0f, 15.0f })
+            {
+                settings.mode = mode; settings.rangeDb = range;
+                const bool below = (mode == CompressorBand::Mode::Expand) != (range > 0);
+                const auto level = settings.thresholdDb + (below ? -2.0f : 2.0f);
+                juce::FloatVectorOperations::fill (detector.getWritePointer (0), juce::Decibels::decibelsToGain (level), 256);
+                compressor.prepare (48000);
+                for (int n = 0; n < 100; ++n)
+                {
+                    juce::FloatVectorOperations::fill (signal.getWritePointer (0), 0.1f, 256);
+                    compressor.process (signal, &detector, settings);
+                }
+                const auto actual = juce::Decibels::gainToDecibels (signal.getSample (0, 255) / 0.1f);
+                const auto expected = std::copysign (mode == CompressorBand::Mode::Expand ? 6.0f : 1.5f, range);
+                check (std::abs (actual - expected) < 0.01f, "uncapped compression/expansion transfer");
+            }
+        free.addBand (4000);
+        free.setSelectedBand (0);
+        free.removeSelectedBand();
+        check (free.getNumBands() == 1 && free.getSelectedBand() == 1
+               && std::abs (free.getBandLowFrequency (1) - 2000) < 1, "free band survives deletion of neighbour");
+        juce::MemoryBlock state;
+        free.getStateInformation (state);
+        MultiSqueezeAudioProcessor recalled;
+        recalled.setStateInformation (state.getData(), (int) state.getSize());
+        check (recalled.usesFreeBands() && recalled.activeBandMask() == 2u, "sparse free band session recall");
+        free.removeSelectedBand();
+        check (free.getNumBands() == 0 && std::abs (measure (500, -6)) < 0.001, "empty free bank passes dry audio");
     }
     MultiSqueezeAudioProcessor processor;
     while (processor.addBand()) {}

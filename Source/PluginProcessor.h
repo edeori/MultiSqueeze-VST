@@ -6,6 +6,7 @@
 #include <atomic>
 
 #include "BandSplitter.h"
+#include "FreeBandFilter.h"
 #include "CompressorBand.h"
 #include "Parameters.h"
 #include "SpectrumFifo.h"
@@ -45,7 +46,12 @@ public:
     SendMap getDawSendMap() const noexcept;
     void toggleDawSend (int band);
     int getNumBands() const noexcept;
-    int getSelectedBand() const noexcept { return juce::jlimit (0, getNumBands() - 1, selectedBand.load()); }
+    bool usesFreeBands() const noexcept { return freeModeParam->load() >= 0.5f; }
+    unsigned activeBandMask() const noexcept;
+    void setAuditionBand (int slot) noexcept { auditionBand.store (slot); }
+    int getSelectedBand() const noexcept;
+    void selectAdjacentBand (int direction);
+    void setBandLowerFrequency (int band, float hz);
     void setSelectedBand (int) noexcept;
     bool addBand (float preferredFrequencyHz = 0.0f);
     bool removeSelectedBand();
@@ -53,17 +59,26 @@ public:
     float getBandHighFrequency (int band) const noexcept;
     void setBandUpperFrequency (int band, float frequencyHz);
     float getGainReductionDb (int band) const noexcept;
+    float getAppliedGainDb (int band) const noexcept;
     float getAutoMakeupDb (int band) const noexcept;
     SpectrumFifo& getInputSpectrumFifo() noexcept { return inputSpectrum; }
     SpectrumFifo& getOutputSpectrumFifo() noexcept { return outputSpectrum; }
 
 private:
+    std::atomic<int> auditionBand { -1 };
     struct ActiveSplit { float frequency = 0.0f; int parameterSlot = -1; };
     static BusesProperties createBuses();
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     int getActiveSplits (std::array<ActiveSplit, MultiSqueezeConstants::maxSplits>&) const noexcept;
 
     void processAudio (juce::AudioBuffer<float>&, bool hostBypassed);
+    std::array<FreeBandFilter, MultiSqueezeConstants::maxBands> freeFilters {};
+    juce::AudioBuffer<float> gainScratch;
+    double processingRate = 44100.0;
+    unsigned previousFreeMask = 0;
+    std::atomic<float>* freeModeParam = nullptr;
+    struct FreeParams { std::atomic<float> *active, *low, *high, *mode, *range, *mbTiming, *attackPercent, *releasePercent; };
+    std::array<FreeParams, MultiSqueezeConstants::maxBands> freeParams {};
     BandSplitter splitter;
     std::array<juce::AudioBuffer<float>, MultiSqueezeConstants::maxBands> bandBuffers;
     std::array<CompressorBand, MultiSqueezeConstants::maxBands> compressors;

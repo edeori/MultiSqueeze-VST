@@ -20,8 +20,6 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_binary_data(MultiSqueezeAssets SOURCES
-    Assets/UI-v2/Raster/background-v2.png
-    Assets/UI-v2/Raster/knob-v2.png
     Assets/bar-off.png
     Assets/bar-on.png
     Assets/rect-off.png

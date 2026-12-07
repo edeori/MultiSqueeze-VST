@@ -531,8 +531,56 @@ void testLookaheadHistory()
     check(closeEnough(output.getSample(0,0),0.25f), "enabling lookahead uses current history, not stale audio");
 }
 
+void testMbTiming()
+{
+    for (const int rate : { 44100, 96000 })
+    {
+        CompressorBand compressor;
+        compressor.prepare (rate);
+        CompressorBand::Settings settings;
+        settings.mbTiming = true;
+        settings.thresholdDb = -30;
+        settings.kneeDb = 0;
+        settings.lowHz = 40;
+        settings.attackPercent = 50;
+        settings.releasePercent = 25;
+        // A DC step isolates the attack from the band-dependent peak hold.
+        const int timeConstant = juce::roundToInt (rate * 0.037734375);
+        feedConstant (compressor, settings, 1, timeConstant);
+        const auto expected = 0.75f * (30.0f + juce::Decibels::gainToDecibels (1.0f - std::exp (-1.0f)));
+        check (closeEnough (compressor.getGainReductionDb(), expected, 0.01f), "MB attack at 50 percent");
+        feedConstant (compressor, settings, 1, rate);
+        feedConstant (compressor, settings, 0, rate / 4);
+        const auto start = compressor.getGainReductionDb();
+        feedConstant (compressor, settings, 0, juce::roundToInt (rate * 0.12975));
+        check (closeEnough (start - compressor.getGainReductionDb(), 0.75f * 8.68589f, 0.015f),
+               "MB release at 25 percent after peak hold");
+
+        compressor.reset();
+        settings.attackPercent = settings.releasePercent = 0;
+        juce::AudioBuffer<float> signal (1, 257);
+        float gains[257];
+        float minGain = 1, maxGain = 0;
+        for (int offset = 0; offset < rate; offset += 257)
+        {
+            for (int n = 0; n < 257; ++n)
+                signal.setSample (0, n, (float) std::sin (juce::MathConstants<double>::twoPi * 40 * (offset + n) / rate));
+            compressor.process (signal, nullptr, settings, gains);
+            if (offset > rate / 2)
+                for (float gain : gains)
+                {
+                    minGain = juce::jmin (minGain, gain);
+                    maxGain = juce::jmax (maxGain, gain);
+                }
+        }
+        check (juce::Decibels::gainToDecibels (maxGain / minGain) < 0.01f && maxGain < 0.1f,
+               "40 Hz steady gain across block boundaries at fastest MB timing");
+    }
+}
+
 int main()
 {
+    testMbTiming();
     testCrossoverSum();
     testLookaheadHistory();
     testBypassPassesThrough();

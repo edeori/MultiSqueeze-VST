@@ -10,22 +10,10 @@ namespace
     constexpr float referenceWidth = 1180.0f;
     constexpr float referenceHeight = 720.0f;
 
-    juce::String spacedUppercase (const juce::String& source)
-    {
-        juce::String result;
-        const auto upper = source.toUpperCase();
-        for (int i = 0; i < upper.length(); ++i)
-        {
-            result << upper[i];
-            if (i + 1 < upper.length()) result << ' ';
-        }
-        return result;
-    }
-
     void styleCaption (juce::Label& label, const juce::String& text)
     {
-        label.setText (spacedUppercase (text), juce::dontSendNotification);
-        label.setFont (MultiSqueezeFonts::uiLight (11.0f));
+        label.setText (text, juce::dontSendNotification);
+        label.setFont (MultiSqueezeFonts::uiMedium (15.0f));
         label.setColour (juce::Label::textColourId, MultiSqueezeLookAndFeel::textDim);
         label.setJustificationType (juce::Justification::centredLeft);
     }
@@ -35,7 +23,6 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     : AudioProcessorEditor (&owner), audioProcessor (owner), spectrum (owner)
 {
     setLookAndFeel (&lookAndFeel);
-    backgroundImage = juce::ImageFileFormat::loadFrom (BinaryData::backgroundv2_png, (size_t) BinaryData::backgroundv2_pngSize);
     logoImage = juce::ImageFileFormat::loadFrom (BinaryData::moth_logo_png, (size_t) BinaryData::moth_logo_pngSize);
 
     for (auto* target : { &logoLayoutTarget, &gainReductionMeterLayoutTarget })
@@ -44,7 +31,7 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
         addAndMakeVisible (*target);
     }
 
-    makerLabel.setText (spacedUppercase ("Moth Production"), juce::dontSendNotification);
+    makerLabel.setText ("MOTH PRODUCTION", juce::dontSendNotification);
     makerLabel.setFont (MultiSqueezeFonts::uiLight (12.0f));
     makerLabel.setColour (juce::Label::textColourId, juce::Colour (0xffa8adb7));
     addAndMakeVisible (makerLabel);
@@ -52,10 +39,6 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     titleLabel.setText ("MultiSqueeze", juce::dontSendNotification);
     titleLabel.setFont (MultiSqueezeFonts::title (30.0f));
     addAndMakeVisible (titleLabel);
-    subtitleLabel.setText (spacedUppercase ("Dynamic multiband compressor"), juce::dontSendNotification);
-    subtitleLabel.setFont (MultiSqueezeFonts::uiLight (11.0f));
-    subtitleLabel.setColour (juce::Label::textColourId, MultiSqueezeLookAndFeel::textDim);
-    addAndMakeVisible (subtitleLabel);
     versionLabel.setText ("v" + juce::String (JucePlugin_VersionString), juce::dontSendNotification);
     versionLabel.setFont (MultiSqueezeFonts::uiLight (12.0f));
     versionLabel.setColour (juce::Label::textColourId, MultiSqueezeLookAndFeel::textDim);
@@ -71,17 +54,12 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     addAndMakeVisible (lookaheadButton);
     lookaheadAttachment = std::make_unique<ButtonAttachment> (audioProcessor.apvts, ParamIDs::lookahead, lookaheadButton);
 
-    styleCaption (inspectLabel, "Inspect band");
+    styleCaption (inspectLabel, "Band limits");
     addAndMakeVisible (inspectLabel);
     bandLabel.setFont (MultiSqueezeFonts::title (24.0f));
     bandLabel.setColour (juce::Label::textColourId, MultiSqueezeLookAndFeel::accent);
     bandLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (bandLabel);
-    rangeLabel.setFont (MultiSqueezeFonts::numeric (13.0f));
-    rangeLabel.setColour (juce::Label::textColourId, MultiSqueezeLookAndFeel::textDim);
-    rangeLabel.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (rangeLabel);
-
     for (auto* button : { &previousBandButton, &nextBandButton, &addBandButton, &removeBandButton,
                           &compressorBypassButton, &soloButton, &muteButton, &autoGainButton })
         addAndMakeVisible (*button);
@@ -96,8 +74,8 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     autoGainButton.setTooltip ("Applies make-up gain scaled to how much this band is currently reducing (up to half the maximum, at 0 dBFS). Zero when nothing is being compressed. Perfectly synced to the compressor's own envelope, so it can't lag or pump. Combine with Makeup gain for extra trim.");
     addBandButton.onClick = [this] { audioProcessor.addBand(); refreshBandReadout(); };
     removeBandButton.onClick = [this] { audioProcessor.removeSelectedBand(); refreshBandReadout(); };
-    previousBandButton.onClick = [this] { audioProcessor.setSelectedBand (audioProcessor.getSelectedBand() - 1); };
-    nextBandButton.onClick = [this] { audioProcessor.setSelectedBand (audioProcessor.getSelectedBand() + 1); };
+    previousBandButton.onClick = [this] { audioProcessor.selectAdjacentBand (-1); };
+    nextBandButton.onClick = [this] { audioProcessor.selectAdjacentBand (1); };
 
     configureKnob (bandSliders[0], bandSliderLabels[0], "Threshold", " dB", 1);
     configureKnob (bandSliders[1], bandSliderLabels[1], "Ratio", ":1", 2);
@@ -105,6 +83,18 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     configureKnob (bandSliders[3], bandSliderLabels[3], "Release", " ms", 0);
     configureKnob (bandSliders[4], bandSliderLabels[4], "Makeup", " dB", 1);
     configureKnob (bandSliders[5], bandSliderLabels[5], "Knee", " dB", 1);
+    configureKnob (bandSliders[6], bandSliderLabels[6], "Range", " dB", 1);
+    bandSliders[6].setTooltip ("Maximum dynamic gain change. Negative attenuates, positive boosts.");
+    timingButton.setClickingTogglesState (true);
+    timingButton.setTooltip ("Use percentage attack and release with a band-dependent peak hold.");
+    addAndMakeVisible (timingButton);
+    dynamicsBox.addItemList ({ "Classic", "Compress", "Expand" }, 1);
+    dynamicsBox.setTooltip ("Classic uses the original unlimited compressor. Compress and Expand use the signed Range.");
+    addAndMakeVisible (dynamicsBox);
+    freeBandsButton.setClickingTogglesState (true);
+    freeBandsButton.setTooltip ("Process independent regions with dynamic EQ. Turn off to use the crossover bank.");
+    addAndMakeVisible (freeBandsButton);
+    freeBandsAttachment = std::make_unique<ButtonAttachment> (audioProcessor.apvts, ParamIDs::freeBands, freeBandsButton);
     bandSliders[0].setTooltip ("Lowering Threshold increases gain reduction. Raise Makeup gain, or enable Auto Gain, to trim the level back up.");
     bandSliders[4].setTooltip ("Manual trim applied after compression.");
     bandSliders[5].setTooltip ("Width of the soft-knee transition around Threshold. 0 dB is a hard knee (compression starts abruptly at Threshold); wider values blend in more gradually.");
@@ -116,7 +106,7 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     {
         const int id = sidechainBox.getSelectedId();
         const int source = id - 1 - MultiSqueezeConstants::numSidechainBuses;
-        if (attachedBand != audioProcessor.getSelectedBand() || id <= 0 || source > audioProcessor.getNumBands())
+        if (attachedBand != audioProcessor.getSelectedBand() || id <= 0 || (source > 0 && (audioProcessor.activeBandMask() & (1u << (source - 1))) == 0))
             return;
         auto set = [this] (const juce::String& parameterID, int value)
         {
@@ -161,8 +151,7 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     configureEdge (highEdgeLabel);
     lowEdgeLabel.onTextChange = [this]
     {
-        if (audioProcessor.getSelectedBand() > 0)
-            audioProcessor.setBandUpperFrequency (audioProcessor.getSelectedBand() - 1, parseFrequency (lowEdgeLabel.getText()));
+        audioProcessor.setBandLowerFrequency (audioProcessor.getSelectedBand(), parseFrequency (lowEdgeLabel.getText()));
     };
     highEdgeLabel.onTextChange = [this]
     {
@@ -174,14 +163,19 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
     gainReductionLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (gainReductionLabel);
 
-    styleCaption (spectrumTitle, "Spectrum / crossover");
+    styleCaption (spectrumTitle, "Band dynamics");
     addAndMakeVisible (spectrumTitle);
-    spectrumHint.setText ("Double-click to add/remove a split | drag split points | drag a band's level line",
+   #if JUCE_MAC
+    const juce::String auditionKey ("Cmd");
+   #else
+    const juce::String auditionKey ("Ctrl");
+   #endif
+    spectrumHint.setText (auditionKey + " + hover to solo    |    Drag gain handles or THR",
                           juce::dontSendNotification);
     spectrumHint.setFont (MultiSqueezeFonts::uiLight (12.0f));
     spectrumHint.setColour (juce::Label::textColourId, MultiSqueezeLookAndFeel::textDim);
     spectrumHint.setJustificationType (juce::Justification::centredRight);
-    addChildComponent (spectrumHint);
+    addAndMakeVisible (spectrumHint);
     addAndMakeVisible (spectrum);
 
     styleCaption (outputLabel, "Master output");
@@ -206,10 +200,10 @@ MultiSqueezeAudioProcessorEditor::MultiSqueezeAudioProcessorEditor (MultiSqueeze
 
     for (const auto& target : std::initializer_list<std::pair<juce::Component*, const char*>> {
              { &makerLabel, "makerLabel" }, { &titleLabel, "titleLabel" },
-             { &subtitleLabel, "subtitleLabel" }, { &versionLabel, "versionLabel" },
+             { &versionLabel, "versionLabel" },
              { &bypassButton, "bypassButton" }, { &lookaheadButton, "lookaheadButton" },
              { &inspectLabel, "inspectLabel" }, { &bandLabel, "bandLabel" },
-             { &rangeLabel, "rangeLabel" }, { &lowEdgeLabel, "lowEdgeLabel" },
+             { &lowEdgeLabel, "lowEdgeLabel" },
              { &highEdgeLabel, "highEdgeLabel" }, { &detectorLabel, "detectorLabel" },
              { &gainReductionLabel, "gainReductionLabel" }, { &previousBandButton, "previousBandButton" },
              { &nextBandButton, "nextBandButton" }, { &addBandButton, "addBandButton" },
@@ -270,10 +264,17 @@ float MultiSqueezeAudioProcessorEditor::parseFrequency (const juce::String& text
 void MultiSqueezeAudioProcessorEditor::attachSelectedBand()
 {
     const auto band = audioProcessor.getSelectedBand();
-    if (band == attachedBand)
+    const bool mbTiming = audioProcessor.apvts.getRawParameterValue (ParamIDs::mbTiming (band))->load() >= 0.5f;
+    if (band == attachedBand && mbTiming == attachedMbTiming)
         return;
 
     for (auto& attachment : bandSliderAttachments) attachment.reset();
+    attachedMbTiming = mbTiming;
+    timingAttachment.reset();
+    timingAttachment = std::make_unique<ButtonAttachment> (audioProcessor.apvts, ParamIDs::mbTiming (band), timingButton);
+    bandSliders[2].setTextValueSuffix (mbTiming ? " %" : " ms");
+    bandSliders[3].setTextValueSuffix (mbTiming ? " %" : " ms");
+    dynamicsAttachment.reset();
     compressorBypassAttachment.reset();
     soloAttachment.reset();
     muteAttachment.reset();
@@ -281,11 +282,14 @@ void MultiSqueezeAudioProcessorEditor::attachSelectedBand()
 
     bandSliderAttachments[0] = std::make_unique<SliderAttachment> (audioProcessor.apvts, ParamIDs::threshold (band), bandSliders[0]);
     bandSliderAttachments[1] = std::make_unique<SliderAttachment> (audioProcessor.apvts, ParamIDs::ratio (band), bandSliders[1]);
-    bandSliderAttachments[2] = std::make_unique<SliderAttachment> (audioProcessor.apvts, ParamIDs::attack (band), bandSliders[2]);
-    bandSliderAttachments[3] = std::make_unique<SliderAttachment> (audioProcessor.apvts, ParamIDs::release (band), bandSliders[3]);
+    bandSliderAttachments[2] = std::make_unique<SliderAttachment> (audioProcessor.apvts, mbTiming ? ParamIDs::attackPercent (band) : ParamIDs::attack (band), bandSliders[2]);
+    bandSliderAttachments[3] = std::make_unique<SliderAttachment> (audioProcessor.apvts, mbTiming ? ParamIDs::releasePercent (band) : ParamIDs::release (band), bandSliders[3]);
     bandSliderAttachments[4] = std::make_unique<SliderAttachment> (audioProcessor.apvts, ParamIDs::gain (band), bandSliders[4]);
     bandSliderAttachments[5] = std::make_unique<SliderAttachment> (audioProcessor.apvts, ParamIDs::knee (band), bandSliders[5]);
-    menuBandCount = 0;
+    bandSliderAttachments[6] = std::make_unique<SliderAttachment> (audioProcessor.apvts, ParamIDs::range (band), bandSliders[6]);
+    dynamicsAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        audioProcessor.apvts, ParamIDs::dynamicsMode (band), dynamicsBox);
+    menuMask = ~0u;
     compressorBypassAttachment = std::make_unique<ButtonAttachment> (audioProcessor.apvts, ParamIDs::compressorBypass (band), compressorBypassButton);
     soloAttachment = std::make_unique<ButtonAttachment> (audioProcessor.apvts, ParamIDs::solo (band), soloButton);
     muteAttachment = std::make_unique<ButtonAttachment> (audioProcessor.apvts, ParamIDs::mute (band), muteButton);
@@ -299,23 +303,24 @@ void MultiSqueezeAudioProcessorEditor::refreshBandReadout()
     const auto band = audioProcessor.getSelectedBand();
     const auto count = audioProcessor.getNumBands();
     constexpr int firstBandId = 2 + MultiSqueezeConstants::numSidechainBuses;
-    if (menuBandCount != count)
+    const auto mask = audioProcessor.activeBandMask();
+    if (menuMask != mask)
     {
         sidechainBox.hidePopup();
         sidechainBox.clear (juce::dontSendNotification);
         sidechainBox.addItem ("Internal", 1);
         for (int i = 1; i <= MultiSqueezeConstants::numSidechainBuses; ++i)
             sidechainBox.addItem ("Sidechain " + juce::String (i), 1 + i);
-        for (int i = 0; i < count; ++i)
-            if (i != band)
+        for (int i = 0; i < MultiSqueezeConstants::maxBands; ++i)
+            if (i != band && (mask & (1u << i)) != 0)
                 sidechainBox.addItem ("Band " + juce::String (i + 1), firstBandId + i);
-        menuBandCount = count;
+        menuMask = mask;
     }
     const int source = juce::roundToInt (audioProcessor.apvts.getRawParameterValue (ParamIDs::detectorBand (band))->load());
     int detectorId = 1;
     if (source == 0)
         detectorId += juce::roundToInt (audioProcessor.apvts.getRawParameterValue (ParamIDs::sidechain (band))->load());
-    else if (source <= count && source != band + 1)
+    else if ((mask & (1u << (source - 1))) != 0 && source != band + 1)
         detectorId = firstBandId + source - 1;
     sidechainBox.setSelectedId (detectorId, juce::dontSendNotification);
     if (dawSendButton.isVisible())
@@ -328,19 +333,21 @@ void MultiSqueezeAudioProcessorEditor::refreshBandReadout()
         detectorLabel.setText (receiving ? sendName : juce::String ("DETECTOR INPUT"),
                                juce::dontSendNotification);
     }
-    bandLabel.setText ("BAND " + juce::String (band + 1).paddedLeft ('0', 2) + " / "
-                       + juce::String (count).paddedLeft ('0', 2), juce::dontSendNotification);
-    rangeLabel.setText (SpectrumAnalyzer::formatFrequency (audioProcessor.getBandLowFrequency (band)) + "  –  "
-                        + SpectrumAnalyzer::formatFrequency (audioProcessor.getBandHighFrequency (band)), juce::dontSendNotification);
-    previousBandButton.setEnabled (band > 0);
-    nextBandButton.setEnabled (band + 1 < count);
+    const bool freeMode = audioProcessor.usesFreeBands();
+    const auto ordinal = juce::countNumberOfBits (mask & ((1u << band) - 1));
+    bandLabel.setText (count > 0 ? "BAND " + juce::String (band + 1).paddedLeft ('0', 2) : "NO BANDS",
+                       juce::dontSendNotification);
+    previousBandButton.setEnabled (ordinal > 0);
+    nextBandButton.setEnabled (ordinal + 1 < count);
     addBandButton.setEnabled (count < MultiSqueezeConstants::maxBands);
-    removeBandButton.setEnabled (count > 1);
-
-    const auto first = band == 0;
-    const auto last = band == count - 1;
-    lowEdgeLabel.setEditable (false, ! first, false);
-    highEdgeLabel.setEditable (false, ! last, false);
+    removeBandButton.setEnabled (count > (freeMode ? 0 : 1));
+    for (auto& slider : bandSliders) slider.setEnabled (count > 0);
+    bandSliders[6].setEnabled (count > 0 && dynamicsBox.getSelectedId() != 1);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &timingButton, &dynamicsBox, &sidechainBox, &dawSendButton,
+             &compressorBypassButton, &soloButton, &muteButton, &autoGainButton, &lowEdgeLabel, &highEdgeLabel })
+        c->setEnabled (count > 0);
+    lowEdgeLabel.setEditable (false, freeMode || band > 0, false);
+    highEdgeLabel.setEditable (false, freeMode || band + 1 < count, false);
     if (! lowEdgeLabel.isBeingEdited())
         lowEdgeLabel.setText (SpectrumAnalyzer::formatFrequency (audioProcessor.getBandLowFrequency (band)), juce::dontSendNotification);
     if (! highEdgeLabel.isBeingEdited())
@@ -349,7 +356,11 @@ void MultiSqueezeAudioProcessorEditor::refreshBandReadout()
     autoGainButton.setButtonText (autoGainEnabled
                                       ? "AUTO +" + juce::String (audioProcessor.getAutoMakeupDb (band), 1)
                                       : "AUTO");
-    const auto readout = "GAIN REDUCTION  " + juce::String (audioProcessor.getGainReductionDb (band), 1) + " dB";
+    const auto applied = count > 0 ? audioProcessor.getAppliedGainDb (band) : 0.0f;
+    const auto reduction = count > 0 ? audioProcessor.getGainReductionDb (band) : 0.0f;
+    bandLabel.setColour (juce::Label::textColourId, MultiSqueezeLookAndFeel::bandColour (band));
+    const auto readout = juce::String (reduction < -0.05f ? "UP " : "GR ") + juce::String (std::abs (reduction), 1)
+                       + " dB   BAND " + (applied > 0.0f ? "+" : "") + juce::String (applied, 1) + " dB";
     gainReductionLabel.setText (readout, juce::dontSendNotification);
 }
 
@@ -361,68 +372,25 @@ void MultiSqueezeAudioProcessorEditor::timerCallback()
 
 void MultiSqueezeAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    if (backgroundImage.isValid())
-        g.drawImage (backgroundImage, getLocalBounds().toFloat());
-    else
-        g.fillAll (MultiSqueezeLookAndFeel::background);
+    g.fillAll (MultiSqueezeLookAndFeel::background);
+    const auto sx = getWidth() / referenceWidth;
+    const auto sy = getHeight() / referenceHeight;
+    const auto band = audioProcessor.getSelectedBand();
+    const auto colour = MultiSqueezeLookAndFeel::bandColour (band);
+    g.setColour (MultiSqueezeLookAndFeel::panel);
+    g.fillRoundedRectangle (14*sx, 462*sy, 1152*sx, 192*sy, 12*sx);
+    g.setColour (colour);
+    g.fillRoundedRectangle (23*sx, 478*sy, 3*sx, 27*sy, sx);
+    g.setColour (juce::Colour (0xff424250));
+    g.drawVerticalLine (juce::roundToInt (263*sx), 480*sy, 637*sy);
+    g.drawHorizontalLine (juce::roundToInt (663*sy), 16*sx, 1164*sx);
 
-    const auto sx = (float) getWidth() / referenceWidth;
-    const auto sy = (float) getHeight() / referenceHeight;
-    const auto area = [sx, sy] (float x, float y, float w, float h)
-    {
-        return juce::Rectangle<float> (x * sx, y * sy, w * sx, h * sy);
-    };
-
-    const auto controlsPanel = area (295.0f, 418.0f, 871.0f, 216.0f);
-    g.setColour (juce::Colour (0xff090d11).withAlpha (0.92f));
-    g.fillRoundedRectangle (controlsPanel, 7.0f * sx);
-    g.setColour (juce::Colour (0xff28323b));
-    g.drawRoundedRectangle (controlsPanel.reduced (0.5f * sx), 7.0f * sx, 1.0f * sx);
-    const auto numCells = (int) bandSliders.size();
-    for (int i = 1; i < numCells; ++i)
-    {
-        const auto x = (295.0f + 871.0f * (float) i / (float) numCells) * sx;
-        g.setColour (juce::Colour (0xff28323b).withAlpha (0.8f));
-        g.drawVerticalLine (juce::roundToInt (x), 431.0f * sy, 622.0f * sy);
-    }
-
-    const auto meterGroup = gainReductionMeterLayoutTarget.getBounds().toFloat();
-    const auto meterScaleX = meterGroup.getWidth() / 71.0f;
-    const auto meterScaleY = meterGroup.getHeight() / 151.0f;
-    const auto meter = juce::Rectangle<float> (meterGroup.getX() + 37.0f * meterScaleX,
-                                                meterGroup.getY(), 34.0f * meterScaleX,
-                                                meterGroup.getHeight());
-    g.setColour (juce::Colour (0xff050709));
-    g.fillRoundedRectangle (meter, 3.0f * juce::jmin (meterScaleX, meterScaleY));
-    g.setColour (juce::Colour (0xff34414b));
-    g.drawRoundedRectangle (meter.reduced (0.5f * meterScaleX),
-                            3.0f * juce::jmin (meterScaleX, meterScaleY), meterScaleX);
-
-    constexpr int meterSegments = 20;
-    const auto reduction = juce::jlimit (0.0f, 60.0f,
-                                         audioProcessor.getGainReductionDb (audioProcessor.getSelectedBand()));
-    const auto activeSegments = juce::roundToInt (reduction / 60.0f * (float) meterSegments);
-    const auto segmentArea = meter.reduced (7.0f * meterScaleX, 8.0f * meterScaleY);
-    const auto gap = 2.0f * meterScaleY;
-    const auto segmentHeight = (segmentArea.getHeight() - gap * (meterSegments - 1)) / meterSegments;
-    for (int i = 0; i < meterSegments; ++i)
-    {
-        const auto y = segmentArea.getY() + (float) i * (segmentHeight + gap);
-        const auto active = i < activeSegments;
-        g.setColour (active ? juce::Colour (0xffd8f35a) : juce::Colour (0xff20282e));
-        g.fillRect (segmentArea.getX(), y, segmentArea.getWidth(), segmentHeight);
-    }
-
-    g.setFont (MultiSqueezeFonts::numeric (10.0f * meterScaleY));
-    g.setColour (MultiSqueezeLookAndFeel::textDim);
-    for (const auto db : { 0, 12, 24, 36, 60 })
-    {
-        const auto y = juce::jmap ((float) db, 0.0f, 60.0f, meter.getY(), meter.getBottom());
-        g.drawText (db == 0 ? "0" : "-" + juce::String (db),
-                    juce::Rectangle<float> (meterGroup.getX(), y - 7.0f * meterScaleY,
-                                             30.0f * meterScaleX, 14.0f * meterScaleY),
-                    juce::Justification::centredRight);
-    }
+    const auto meter = gainReductionMeterLayoutTarget.getBounds().toFloat();
+    g.setColour (juce::Colour (0xff111219));
+    g.fillRoundedRectangle (meter, 3.0f);
+    const auto reduction = audioProcessor.getNumBands() > 0 ? audioProcessor.getGainReductionDb (band) : 0.0f;
+    g.setColour (colour);
+    g.fillRoundedRectangle (meter.withWidth (meter.getWidth() * juce::jlimit (0.0f, 1.0f, std::abs (reduction) / 30.0f)), 3.0f);
 
     if (logoImage.isValid())
     {
@@ -442,54 +410,45 @@ void MultiSqueezeAudioProcessorEditor::resized()
                                      juce::roundToInt (w * sx), juce::roundToInt (h * sy));
     };
 
-    makerLabel.setBounds (bounds (55.0f, 13.0f, 190.0f, 27.0f));
-    versionLabel.setBounds (bounds (960.0f, 24.0f, 64.0f, 24.0f));
-    bypassButton.setBounds (bounds (1032.0f, 16.0f, 88.0f, 32.0f));
-    logoLayoutTarget.setBounds (bounds (568.0f, 16.0f, 56.0f, 32.0f));
+    logoLayoutTarget.setBounds (bounds (18, 9, 38, 38));
+    makerLabel.setBounds (bounds (63, 5, 153, 16));
+    titleLabel.setBounds (bounds (61, 17, 232, 34));
+    versionLabel.setBounds (bounds (280, 17, 46, 22));
+    spectrumHint.setBounds (bounds (350, 12, 395, 32));
+    addBandButton.setBounds (bounds (770, 10, 104, 34));
+    removeBandButton.setBounds (bounds (880, 10, 92, 34));
+    bypassButton.setBounds (bounds (1064, 10, 96, 34));
+    spectrum.setBounds (bounds (12, 56, 1156, 398));
+    previousBandButton.setBounds (bounds (32, 477, 30, 30));
+    bandLabel.setBounds (bounds (64, 475, 145, 35));
+    nextBandButton.setBounds (bounds (212, 477, 30, 30));
+    inspectLabel.setBounds (bounds (32, 516, 212, 19));
+    lowEdgeLabel.setBounds (bounds (32, 537, 100, 29));
+    highEdgeLabel.setBounds (bounds (141, 537, 101, 29));
+    compressorBypassButton.setBounds (bounds (32, 577, 84, 30));
+    soloButton.setBounds (bounds (121, 577, 57, 30));
+    muteButton.setBounds (bounds (183, 577, 59, 30));
+    gainReductionLabel.setBounds (bounds (32, 610, 210, 25));
+    gainReductionMeterLayoutTarget.setBounds (bounds (36, 637, 202, 5));
+    spectrumTitle.setBounds (bounds (279, 471, 136, 28));
+    dynamicsBox.setBounds (bounds (420, 470, 113, 30));
+    timingButton.setBounds (bounds (540, 470, 100, 30));
+    detectorLabel.setBounds (bounds (705, 470, 134, 30));
+    freeBandsButton.setBounds (bounds (22, 676, 122, 31));
+    lookaheadButton.setBounds (bounds (154, 676, 148, 31));
+    outputLabel.setBounds (bounds (649, 676, 102, 31));
+    outputSlider.setBounds (bounds (755, 671, 401, 41));
+    sidechainBox.setBounds (bounds (845, 469, dawSendButton.isVisible() ? 175 : 302, 32));
+    dawSendButton.setBounds (bounds (1026, 469, 121, 32));
 
-    titleLabel.setBounds (bounds (34.0f, 72.0f, 238.0f, 39.0f));
-    subtitleLabel.setBounds (bounds (35.0f, 111.0f, 235.0f, 21.0f));
-    inspectLabel.setBounds (bounds (35.0f, 140.0f, 220.0f, 16.0f));
-    previousBandButton.setBounds (bounds (34.0f, 162.0f, 34.0f, 36.0f));
-    bandLabel.setBounds (bounds (73.0f, 158.0f, 160.0f, 43.0f));
-    nextBandButton.setBounds (bounds (238.0f, 162.0f, 34.0f, 36.0f));
-    rangeLabel.setBounds (bounds (74.0f, 202.0f, 158.0f, 19.0f));
-    lowEdgeLabel.setBounds (bounds (40.0f, 224.0f, 112.0f, 32.0f));
-    highEdgeLabel.setBounds (bounds (160.0f, 224.0f, 112.0f, 32.0f));
-    detectorLabel.setBounds (bounds (35.0f, 265.0f, 200.0f, 16.0f));
-    sidechainBox.setBounds (bounds (34.0f, 282.0f, dawSendButton.isVisible() ? 129.0f : 238.0f, 34.0f));
-    dawSendButton.setBounds (bounds (167.0f, 282.0f, 105.0f, 34.0f));
-    compressorBypassButton.setBounds (bounds (34.0f, 325.0f, 104.0f, 34.0f));
-    soloButton.setBounds (bounds (144.0f, 325.0f, 60.0f, 34.0f));
-    muteButton.setBounds (bounds (210.0f, 325.0f, 62.0f, 34.0f));
-    gainReductionLabel.setBounds (bounds (44.0f, 370.0f, 218.0f, 24.0f));
-    gainReductionMeterLayoutTarget.setBounds (bounds (96.0f, 408.0f, 71.0f, 151.0f));
-    addBandButton.setBounds (bounds (34.0f, 585.0f, 112.0f, 34.0f));
-    removeBandButton.setBounds (bounds (153.0f, 585.0f, 119.0f, 34.0f));
-
-    spectrumTitle.setBounds (bounds (320.0f, 66.0f, 235.0f, 20.0f));
-    spectrumHint.setBounds (bounds (640.0f, 66.0f, 508.0f, 20.0f));
-    spectrum.setBounds (bounds (295.0f, 92.0f, 871.0f, 318.0f));
-
-    constexpr float controlPanelX = 295.0f;
-    constexpr float controlPanelWidth = 871.0f;
-    const auto cellWidth = controlPanelWidth / (float) bandSliders.size();
+    constexpr float cellWidth = 126.0f;
     for (int i = 0; i < (int) bandSliders.size(); ++i)
     {
-        const auto x = controlPanelX + cellWidth * (float) i;
-        const auto isMakeup = i == 4;
-        bandSliderLabels[(size_t) i].setBounds (isMakeup
-                                                    ? bounds (x + 6.0f, 431.0f, 72.0f, 20.0f)
-                                                    : bounds (x + 8.0f, 431.0f, cellWidth - 16.0f, 20.0f));
-        bandSliders[(size_t) i].setBounds (bounds (x + 10.0f, 451.0f, cellWidth - 20.0f, 174.0f));
+        const auto x = 278.0f + cellWidth * (float) i;
+        bandSliderLabels[(size_t) i].setBounds (bounds (x, 508, i == 4 ? 72 : cellWidth, 23));
+        bandSliders[(size_t) i].setBounds (bounds (x + 5, 530, cellWidth - 10, 112));
     }
-
-    const auto makeupCellX = controlPanelX + cellWidth * 4.0f;
-    autoGainButton.setBounds (bounds (makeupCellX + 80.0f, 431.0f, cellWidth - 88.0f, 20.0f));
-
-    outputLabel.setBounds (bounds (488.0f, 696.0f, 96.0f, 16.0f));
-    lookaheadButton.setBounds (bounds (296.0f, 656.0f, 112.0f, 32.0f));
-    outputSlider.setBounds (bounds (490.0f, 650.0f, 623.0f, 42.0f));
+    autoGainButton.setBounds (bounds (278 + 4 * cellWidth + 73, 509, 48, 21));
 
 #if defined (JUCE_LAYOUT_TUNER) && JUCE_LAYOUT_TUNER
     if (layoutTuner != nullptr)

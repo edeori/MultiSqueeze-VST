@@ -1,19 +1,25 @@
 #include "MultiSqueezeLookAndFeel.h"
 #include "MultiSqueezeFonts.h"
-#include "BinaryData.h"
+
 #include <cmath>
 
-const juce::Colour MultiSqueezeLookAndFeel::background { 0xff07090b };
-const juce::Colour MultiSqueezeLookAndFeel::panel { 0xff0d1115 };
-const juce::Colour MultiSqueezeLookAndFeel::accent { 0xff36d7ff };
+const juce::Colour MultiSqueezeLookAndFeel::background { 0xff14151d };
+const juce::Colour MultiSqueezeLookAndFeel::panel { 0xff242530 };
+const juce::Colour MultiSqueezeLookAndFeel::accent { 0xffb5a4ff };
 const juce::Colour MultiSqueezeLookAndFeel::textPrimary { 0xffeaf2f5 };
-const juce::Colour MultiSqueezeLookAndFeel::textDim { 0xff84919a };
+const juce::Colour MultiSqueezeLookAndFeel::textDim { 0xffb8b8c7 };
+
+juce::Colour MultiSqueezeLookAndFeel::bandColour (int band)
+{
+    static constexpr juce::uint32 colours[] { 0xffa58cff, 0xff56cebb, 0xffedb468, 0xff6baee9, 0xffea86b4, 0xffb7d77f };
+    return juce::Colour (colours[juce::jmax (0, band) % 6]);
+}
 
 MultiSqueezeLookAndFeel::MultiSqueezeLookAndFeel()
 {
     setColour (juce::Slider::textBoxTextColourId, accent);
-    setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff0c0c0e));
-    setColour (juce::Slider::textBoxOutlineColourId, accent.withAlpha (0.45f));
+    setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff1a1b24));
+    setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     setColour (juce::ComboBox::backgroundColourId, panel);
     setColour (juce::ComboBox::textColourId, textPrimary);
     setColour (juce::ComboBox::outlineColourId, accent.withAlpha (0.35f));
@@ -22,7 +28,7 @@ MultiSqueezeLookAndFeel::MultiSqueezeLookAndFeel()
     setColour (juce::PopupMenu::textColourId, textPrimary);
     setColour (juce::PopupMenu::highlightedBackgroundColourId, accent.withAlpha (0.3f));
     setColour (juce::Label::textColourId, textPrimary);
-    knobImage = juce::ImageFileFormat::loadFrom (BinaryData::knobv2_png, (size_t) BinaryData::knobv2_pngSize);
+
 }
 
 void MultiSqueezeLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
@@ -30,58 +36,25 @@ void MultiSqueezeLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
 {
     const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height);
     const auto centre = bounds.getCentre();
-    const auto fullRadius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
-    const auto radius = fullRadius * 0.76f;
+    const auto r = juce::jmax (1.0f, juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.40f);
     const auto angle = start + position * (end - start);
+    const auto ink = slider.isEnabled() ? accent : textDim.withAlpha (0.35f);
+    const juce::PathStrokeType stroke (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    juce::Path track, value;
+    track.addCentredArc (centre.x, centre.y, r, r, 0, start, end, true);
+    value.addCentredArc (centre.x, centre.y, r, r, 0, start, angle, true);
+    g.setColour (juce::Colour (0xff454655));
+    g.strokePath (track, stroke);
+    g.setColour (ink);
+    g.strokePath (value, stroke);
+    const auto face = juce::Rectangle<float> (1.65f*r, 1.65f*r).withCentre (centre);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff424452), centre.x, face.getY(),
+                                             juce::Colour (0xff2b2c37), centre.x, face.getBottom(), false));
+    g.fillEllipse (face);
+    const juce::Point<float> direction { std::sin (angle), -std::cos (angle) };
+    g.setColour (slider.isEnabled() ? textPrimary : textDim.withAlpha (0.4f));
+    g.drawLine ({ centre + direction * (r * 0.38f), centre + direction * (r * 0.70f) }, 2.4f);
 
-    juce::Path inactiveArc;
-    inactiveArc.addCentredArc (centre.x, centre.y, fullRadius * 0.82f, fullRadius * 0.82f,
-                               0.0f, start, end, true);
-    g.setColour (juce::Colour (0xff28323b));
-    g.strokePath (inactiveArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved,
-                                                     juce::PathStrokeType::rounded));
-
-    if (slider.isEnabled())
-    {
-        juce::Path valueArc;
-        valueArc.addCentredArc (centre.x, centre.y, fullRadius * 0.82f, fullRadius * 0.82f,
-                                0.0f, start, angle, true);
-        g.setColour (accent);
-        g.strokePath (valueArc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved,
-                                                      juce::PathStrokeType::rounded));
-    }
-
-    for (int tick = 0; tick < 21; ++tick)
-    {
-        const auto tickAngle = start + (float) tick / 20.0f * (end - start);
-        const auto inner = juce::Point<float> (centre.x + fullRadius * 0.87f * std::sin (tickAngle),
-                                               centre.y - fullRadius * 0.87f * std::cos (tickAngle));
-        const auto outer = juce::Point<float> (centre.x + fullRadius * std::sin (tickAngle),
-                                               centre.y - fullRadius * std::cos (tickAngle));
-        g.setColour (tickAngle <= angle && slider.isEnabled() ? accent : juce::Colour (0xff3a444d));
-        g.drawLine ({ inner, outer }, 1.4f);
-    }
-
-    auto knobBounds = juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (centre);
-    if (knobImage.isValid())
-    {
-        g.saveState();
-        juce::Path clip;
-        clip.addEllipse (knobBounds);
-        g.reduceClipRegion (clip);
-        g.addTransform (juce::AffineTransform::rotation (angle - (start + end) * 0.5f, centre.x, centre.y));
-        g.setOpacity (slider.isEnabled() ? 1.0f : 0.5f);
-        g.drawImage (knobImage, knobBounds);
-        g.restoreState();
-    }
-    else
-    {
-        g.setColour (panel.brighter (0.15f));
-        g.fillEllipse (knobBounds);
-        g.setColour (accent);
-        g.drawLine (centre.x, centre.y, centre.x + radius * 0.7f * std::sin (angle),
-                    centre.y - radius * 0.7f * std::cos (angle), 2.0f);
-    }
 }
 
 void MultiSqueezeLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
@@ -103,7 +76,7 @@ void MultiSqueezeLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::But
 {
     auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
     const auto on = button.getToggleState();
-    g.setColour (on ? accent.withAlpha (0.88f) : juce::Colour (0xff0d1217));
+    g.setColour (on ? accent.withAlpha (0.88f) : juce::Colour (0xff30313f));
     g.fillRoundedRectangle (bounds, 5.0f);
     if (highlighted || down)
     {
@@ -117,7 +90,7 @@ void MultiSqueezeLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::But
 void MultiSqueezeLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool)
 {
     g.setFont (getTextButtonFont (button, button.getHeight()));
-    g.setColour (button.getToggleState() ? background : accent);
+    g.setColour ((button.getToggleState() ? background : textPrimary).withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.40f));
     g.drawFittedText (button.getButtonText(), button.getLocalBounds().reduced (5, 2), juce::Justification::centred, 1);
 }
 
