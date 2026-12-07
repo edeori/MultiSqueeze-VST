@@ -85,3 +85,14 @@ compiled commit `1f27ff1a9e100fa8f2aee7fc3a8185843a338d83` on macOS 15 and Windo
 Both platforms passed the DSP and processor tests. Mac signing and notarization
 and the Windows Defender check succeeded. The [publication check](https://github.com/edeori/MultiSqueeze-VST/actions/runs/45792538721)
 verified both installers with the upload step skipped.
+
+## Mothserver release 0.1.17
+
+[Build 47931360373](https://github.com/edeori/MultiSqueeze-VST/actions/runs/47931360373) compiled `cd25eb326fbc5d815aad1ce9d5a4fc2e0f959578` for macOS and Windows. [Installer verification 47935104900](https://github.com/edeori/MultiSqueeze-VST/actions/runs/47935104900) checked that build before deployment to the studio archive. The Mac PKG passed Developer ID signature and staple validation. The Windows installer matched its clean Defender report.
+
+Both installers were copied to `mothserver:/mnt/StudioBackup/VST Installers/Moth Production/` and verified there by SHA-256.
+
+| Platform | File | SHA-256 |
+| --- | --- | --- |
+| macOS | `MultiSqueeze-0.1.17.pkg` | `6dd9c43c2b4be97d3b03a5f0c835e1f34f7f7ece966838280e9e86ebb2743558` |
+| Windows x64 | `MultiSqueeze-0.1.17-Setup.exe` | `b3d0c92d13a539199a14332294828fc91d8501e945a523f30803e583ea0c15db` |
